@@ -75,7 +75,7 @@ for task in copy sort reverse mqmtar; do
   elif [ "$MODE" = "submit" ]; then
     jid=$(sbatch --parsable \
       --account=PAS2836 \
-      --partition=gpu-exp,gpu-quad \
+      --partition=gpu-exp \
       --job-name="pqkn_${task}" \
       --time="$wall" \
       --nodes=1 --ntasks-per-node=1 --cpus-per-task=6 --gpus-per-node=1 --mem=48G \
