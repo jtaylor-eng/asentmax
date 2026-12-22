@@ -8,5 +8,5 @@ log() { :; }
 for method in "${METHODS[@]}"; do
   eval "$METHOD_BLOCK" || { echo "$method: PARSE FAILED"; continue; }
   printf "%-26s " "$method"
-  printf "%s\n" "${OV[@]}" | grep -oE "stieltjes_q=[0-9.]+|stieltjes_window=[0-9.]+|attn_scale_type=[a-z-]+|attn_scale_zero_init=[0-9.]+|num_warmup_steps=[0-9]+|entmax_alpha=[0-9.]+" | tr '\n' ' '; echo
+  printf "%s\n" "${OV[@]}" | grep -oE "stieltjes_q=[0-9.]+|stieltjes_window=[0-9.]+|attn_scale_type=[a-z-]+|attn_scale_zero_init=[0-9.]+|num_warmup_steps=[0-9]+|entmax_alpha=[0-9.]+|qk_norm=[A-Za-z]+" | tr '\n' ' '; echo
 done

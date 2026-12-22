@@ -24,7 +24,7 @@ for method in "${METHODS[@]}"; do
     data.data_provider.path="$DATA" "++data.data_provider.file_subset.test=[test_1_128]" ++trainer.limit_test_batches=2 \
     "${OV[@]}" ckpt_path="'$OUT/ckpt/last.ckpt'" > "$OUT/eval.log" 2>&1 && echo "$method EVAL OK" || { echo "$method EVAL FAILED"; tail -40 "$OUT/eval.log"; exit 1; }
   # echo the resolved knobs so a wrong override is visible at a glance
-  grep -oE "stieltjes_q: [0-9.]+|stieltjes_window: [0-9.]+|attn_scale_type: [a-z-]+|attn_scale_zero_init: [0-9.]+|num_warmup_steps: [0-9]+|entmax_alpha: [0-9.]+" \
+  grep -oE "stieltjes_q: [0-9.]+|stieltjes_window: [0-9.]+|attn_scale_type: [a-z-]+|attn_scale_zero_init: [0-9.]+|num_warmup_steps: [0-9]+|entmax_alpha: [0-9.]+|qk_norm: [A-Za-z]+" \
     "$(find logs/smoke_$method -name config_tree.log | head -1)" | sort -u | tr '\n' ' ' | sed 's/^/    /'; echo
   python3 - "$(find logs/smoke_$method -name metrics.csv | sort | tail -1)" "$(find logs/smoke_${method}_eval -name metrics.csv | sort | tail -1)" <<'PY'
 import sys, csv

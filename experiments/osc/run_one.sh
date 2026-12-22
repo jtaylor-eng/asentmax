@@ -47,7 +47,9 @@ fi
 # Suffix _w20k = same method with 20k warmup (repo default) instead of the paper's 10k; separate run dir.
 # Suffix _zi   = adaptive scale zero-initialised (attn_scale_zero_init=0.05: scaler = 1.05 for every query
 #                at step 0; see sparse_gemma.py). Suffixes compose: asentmax_zi_w20k.
-WARMUP_OV=(); ZI_OV=(); base=$method
+# Suffix _qkn  = per-head RMSNorm on Q and K before attention (qk_norm=True); composes last.
+WARMUP_OV=(); ZI_OV=(); QKN_OV=(); base=$method
+if [[ $base == *_qkn ]]; then QKN_OV=(++model.net.qk_norm=True); base=${base%_qkn}; fi
 if [[ $base == *_w20k ]]; then WARMUP_OV=(model.scheduler.instance.num_warmup_steps=20000); base=${base%_w20k}; fi
 if [[ $base == *_zi ]]; then ZI_OV=(++model.net.attn_scale_zero_init=0.05); base=${base%_zi}; fi
 # Stieltjes q and window d as name suffixes: stieltjes_q8, wstieltjes_q2, aswstieltjes_q2_d4 ...
@@ -82,7 +84,7 @@ case $base in
                  ++model.net.attn_scale_type=null ++model.net.apply_rotary=False ++model.net.apply_nape=True) ;;
   *) log "unknown method $method"; exit 1 ;;
 esac
-OV+=("${WARMUP_OV[@]}" "${ZI_OV[@]}")
+OV+=("${WARMUP_OV[@]}" "${ZI_OV[@]}" "${QKN_OV[@]}")
 # NaN guard (LR sweep, Sep 13): stop training at the next validation check once the train loss is
 # non-finite instead of burning the full walltime on a diverged run. Patience is effectively
 # infinite so this never stops on "no improvement"; the best-by-monitor ckpt saved before the

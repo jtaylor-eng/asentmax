@@ -9,6 +9,7 @@ from transformers.models.gemma2.modeling_gemma2 import (
     Gemma2DecoderLayer,
     Gemma2Attention,
     Gemma2FlashAttention2,
+    Gemma2RMSNorm,
     Gemma2RotaryEmbedding,
     repeat_kv,
     logger,
@@ -152,6 +153,10 @@ class SparseGemma2Attention(Gemma2Attention):
         self.alibi_slopes = None
         self.entmax_alpha = float(config.entmax_alpha)
         self.qk_scale = 1 / math.sqrt(self.head_dim)
+        self.qk_norm = bool(getattr(config, "qk_norm", False))
+        if self.qk_norm:
+            self.q_norm = Gemma2RMSNorm(self.head_dim, eps=1e-6)
+            self.k_norm = Gemma2RMSNorm(self.head_dim, eps=1e-6)
 
         # Length-Based Adaptive Temperature
         self.attn_scale_type = getattr(config, "attn_scale_type", None)
@@ -357,6 +362,10 @@ class SparseGemma2Attention(Gemma2Attention):
         query_states = query_states.view(bsz, q_len, self.num_heads, self.head_dim).transpose(1, 2)
         key_states = key_states.view(bsz, q_len, self.num_key_value_heads, self.head_dim).transpose(1, 2)
         value_states = value_states.view(bsz, q_len, self.num_key_value_heads, self.head_dim).transpose(1, 2)
+
+        if self.qk_norm:
+            query_states = self.q_norm(query_states)
+            key_states = self.k_norm(key_states)
 
         if self.apply_rotary:
             cos, sin = self.rotary_emb(value_states, position_ids)
