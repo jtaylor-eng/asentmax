@@ -5,6 +5,7 @@ Tests:
   2. Real Lightning train.py throughput (steady-state it/s over 400 steps) in 16-mixed and 32-true
      on sort (312,500 steps) and mqmtar (390,625 steps).
 """
+import gc
 import os
 import subprocess
 import sys
@@ -59,10 +60,16 @@ def unit_check():
                 assert gn is not None, "q_norm grad is None"
                 assert torch.isfinite(gn).all(), f"q_norm grad non-finite (max={gn.abs().max().item()})"
                 assert gn.abs().sum() > 0, "q_norm grad is all zero"
-                print(f"UNIT PASS  {dtype_name:<4s} {kind:<22s} loss={out.loss.item():.4f} gsum={gn.abs().sum().item():.3e}")
+                print(f"UNIT PASS  {dtype_name:<4s} {kind:<22s} loss={out.loss.item():.4f} gsum={gn.abs().sum().item():.3e}", flush=True)
             except Exception as e:
                 msg = (str(e).splitlines() or [repr(e)])[0]
-                print(f"UNIT FAIL  {dtype_name:<4s} {kind:<22s} {type(e).__name__}: {msg}")
+                print(f"UNIT FAIL  {dtype_name:<4s} {kind:<22s} {type(e).__name__}: {msg}", flush=True)
+            finally:
+                for v in ("m", "out", "ids", "gn"):
+                    if v in locals():
+                        del locals()[v]
+                gc.collect()
+                torch.cuda.empty_cache()
 
 
 def bench_train(task: str, data_rel: str, full_steps: int, precision: str, torch_dtype: str, label: str, ov: list[str]):
@@ -103,7 +110,7 @@ def bench_train(task: str, data_rel: str, full_steps: int, precision: str, torch
     dt = max(t550 - t150, 1e-3)
     its = 400.0 / dt
     proj_h = full_steps / its / 3600.0
-    print(f"BENCH PASS {task:<7s} {precision:<8s} {label:<20s} steady={its:6.2f} it/s  proj({full_steps})={proj_h:5.2f} h")
+    print(f"BENCH PASS {task:<7s} {precision:<8s} {label:<20s} steady={its:6.2f} it/s  proj({full_steps})={proj_h:5.2f} h", flush=True)
 
 
 if __name__ == "__main__":

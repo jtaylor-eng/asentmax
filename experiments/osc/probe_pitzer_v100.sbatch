@@ -7,7 +7,7 @@
 #SBATCH --ntasks-per-node=1
 #SBATCH --cpus-per-task=6
 #SBATCH --gpus-per-node=1
-#SBATCH --mem=48G
+#SBATCH --mem=96G
 #SBATCH --output=/fs/scratch/PAS2836/%u/asentmax_results/pitzer_qkn/slurm/probe_%j.log
 set -euo pipefail
 module reset >/dev/null 2>&1 || true
@@ -18,7 +18,8 @@ export RESULTS_ROOT="${SCRATCH_ROOT}/asentmax_results/pitzer_qkn"
 source "$REPO/experiments/osc/env.sh"
 source "$VENV/bin/activate"
 
-# Stage sort and mqmtar to node-local NVMe so benchmark measures true training throughput
+df -Th "$TMPDIR"
+# Stage sort and mqmtar to node-local storage so benchmark measures true training throughput
 for rel in "sort/40M-tr_32-64_vt_64-4096_vocab_32" "mqmtar/50M_abc-256_vocab-10K_kv-len-2_num_kv-80_num_q-4"; do
   t0=$(date +%s)
   mkdir -p "$TMPDIR/data/$rel"
@@ -27,4 +28,4 @@ for rel in "sort/40M-tr_32-64_vt_64-4096_vocab_32" "mqmtar/50M_abc-256_vocab-10K
 done
 export DATA_PATH="$TMPDIR/data"
 
-python3 "$REPO/experiments/osc/probe_pitzer_v100.py"
+python3 -u "$REPO/experiments/osc/probe_pitzer_v100.py"
