@@ -24,7 +24,7 @@ CFG_DIR = REPO / "experiments" / "hf" / "gemma-2-2b"
 def unit_check():
     print(f"=== GPU: {torch.cuda.get_device_name(0)} cap={torch.cuda.get_device_capability(0)} "
           f"bf16={torch.cuda.is_bf16_supported()} ===")
-    for dtype_name, dtype in [("fp16", torch.float16), ("fp32", torch.float32)]:
+    for dtype_name, dtype in [("bf16", torch.bfloat16), ("fp16", torch.float16), ("fp32", torch.float32)]:
         for kind, extra in [
             ("softmax_eager", dict(entmax_alpha=1.0, attn_implementation="eager", use_fast_attn=False, attn_scale_type=None)),
             ("asentmax_adasplash", dict(entmax_alpha=1.5, attn_implementation="eager", use_fast_attn=True,
@@ -56,10 +56,13 @@ def unit_check():
                 assert torch.isfinite(out.loss), f"non-finite loss {out.loss}"
                 out.loss.backward()
                 gn = m.model.layers[0].self_attn.q_norm.weight.grad
-                assert gn is not None and torch.isfinite(gn).all() and gn.abs().sum() > 0
-                print(f"UNIT PASS  {dtype_name:<4s} {kind:<22s} loss={out.loss.item():.4f}")
+                assert gn is not None, "q_norm grad is None"
+                assert torch.isfinite(gn).all(), f"q_norm grad non-finite (max={gn.abs().max().item()})"
+                assert gn.abs().sum() > 0, "q_norm grad is all zero"
+                print(f"UNIT PASS  {dtype_name:<4s} {kind:<22s} loss={out.loss.item():.4f} gsum={gn.abs().sum().item():.3e}")
             except Exception as e:
-                print(f"UNIT FAIL  {dtype_name:<4s} {kind:<22s} {type(e).__name__}: {str(e).splitlines()[0]}")
+                msg = (str(e).splitlines() or [repr(e)])[0]
+                print(f"UNIT FAIL  {dtype_name:<4s} {kind:<22s} {type(e).__name__}: {msg}")
 
 
 def bench_train(task: str, data_rel: str, full_steps: int, precision: str, torch_dtype: str, label: str, ov: list[str]):
@@ -112,7 +115,7 @@ if __name__ == "__main__":
         ("asentmax_eager", ["model.net.entmax_alpha=1.5", "++model.net.attn_implementation=eager", "++model.net.use_fast_attn=False", "++model.net.attn_scale_type=adapt-softplus-tanh", "++model.net.attn_scale_proj_bias=True"] + common_nape),
         ("wstieltjes_q3d2", ["model.net.entmax_alpha=1.0", "++model.net.attn_type=stieltjes", "++model.net.stieltjes_q=3.0", "++model.net.stieltjes_window=2.0", "++model.net.stieltjes_num_iter=30", "++model.net.stieltjes_impl=triton", "++model.net.attn_implementation=eager", "++model.net.use_fast_attn=False", "++model.net.attn_scale_type=null"] + common_nape),
     ]
-    for precision, td in [("16-mixed", "float32"), ("32-true", "float32")]:
+    for precision, td in [("bf16-true", "bfloat16"), ("16-mixed", "float32"), ("32-true", "float32")]:
         for label, ov in rows:
             bench_train("sort", "sort/40M-tr_32-64_vt_64-4096_vocab_32", 312500, precision, td, label, ov)
     for precision, td in [("16-mixed", "float32"), ("32-true", "float32")]:
