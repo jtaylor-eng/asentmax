@@ -2,7 +2,7 @@
 # Array worker: reads line $SLURM_ARRAY_TASK_ID of $MANIFEST -> "task method seed lr" -> run_one.sh
 set -uo pipefail
 module reset >/dev/null 2>&1 || true
-source /fs/scratch/PAS2836/$USER/asentmax/experiments/osc/env.sh
+source "${REPO:-/fs/scratch/PAS2836/$USER/asentmax}/experiments/osc/env.sh"
 line=$(sed -n "${SLURM_ARRAY_TASK_ID}p" "$MANIFEST")
 read -r task method seed lr <<< "$line"
 echo "job $SLURM_JOB_ID / array $SLURM_ARRAY_TASK_ID on $(hostname): $line  (MAX_STEPS_OVERRIDE='${MAX_STEPS_OVERRIDE:-}')"

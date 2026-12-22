@@ -43,6 +43,17 @@ if [ -n "${TMPDIR:-}" ] && [ -d "$TMPDIR" ]; then
   export DATA_PATH="$TMPDIR/data"
 fi
 
+# ---------------- GPU capability / FP32 auto-detection (e.g. Pitzer V100 SM70) ----------------
+# V100 (cc=7.0) lacks native bf16 in Triton and FlashAttention-2 (SM80+); auto-switch to 32-true + eager softmax.
+GPU_CC=$(python3 -c "import torch; print(torch.cuda.get_device_capability(0)[0] if torch.cuda.is_available() else 8)" 2>/dev/null || echo 8)
+FP32_MODE=0
+FP32_OV=()
+if [ "${FORCE_FP32:-0}" = 1 ] || [ "$GPU_CC" -lt 8 ]; then
+  FP32_MODE=1
+  FP32_OV=(trainer.precision=32-true model.net.torch_dtype=float32)
+  log "FP32 mode active (GPU_CC=$GPU_CC FORCE_FP32=${FORCE_FP32:-0}): 32-true + eager softmax"
+fi
+
 # ---------------- method overrides (all NAPE) ----------------
 # Suffix _w20k = same method with 20k warmup (repo default) instead of the paper's 10k; separate run dir.
 # Suffix _zi   = adaptive scale zero-initialised (attn_scale_zero_init=0.05: scaler = 1.05 for every query
@@ -61,8 +72,13 @@ if [[ $base =~ ^(as)?(w)?stieltjes(_q([0-9]+))?(_d([0-9.]+))?$ ]]; then
   base=${base%%_q*}; base=${base%%_d*}
 fi
 case $base in
-  softmax)   OV=(model.net.entmax_alpha=1.0 ++model.net.attn_implementation=flash_attention_2 ++model.net.use_fast_attn=True
-                 ++model.net.attn_scale_type=null ++model.net.apply_rotary=False ++model.net.apply_nape=True) ;;
+  softmax)   if [ "${FP32_MODE:-0}" = 1 ]; then
+               OV=(model.net.entmax_alpha=1.0 ++model.net.attn_implementation=eager ++model.net.use_fast_attn=False
+                   ++model.net.attn_scale_type=null ++model.net.apply_rotary=False ++model.net.apply_nape=True)
+             else
+               OV=(model.net.entmax_alpha=1.0 ++model.net.attn_implementation=flash_attention_2 ++model.net.use_fast_attn=True
+                   ++model.net.attn_scale_type=null ++model.net.apply_rotary=False ++model.net.apply_nape=True)
+             fi ;;
   asentmax)  OV=(model.net.entmax_alpha=1.5 ++model.net.attn_implementation=eager ++model.net.use_fast_attn=True
                  ++model.net.attn_scale_type=adapt-softplus-tanh ++model.net.attn_scale_proj_bias=True
                  ++model.net.apply_rotary=False ++model.net.apply_nape=True) ;;
@@ -84,7 +100,7 @@ case $base in
                  ++model.net.attn_scale_type=null ++model.net.apply_rotary=False ++model.net.apply_nape=True) ;;
   *) log "unknown method $method"; exit 1 ;;
 esac
-OV+=("${WARMUP_OV[@]}" "${ZI_OV[@]}" "${QKN_OV[@]}")
+OV+=("${WARMUP_OV[@]}" "${ZI_OV[@]}" "${QKN_OV[@]}" ${FP32_OV[@]+"${FP32_OV[@]}"})
 # NaN guard (LR sweep, Sep 13): stop training at the next validation check once the train loss is
 # non-finite instead of burning the full walltime on a diverged run. Patience is effectively
 # infinite so this never stops on "no improvement"; the best-by-monitor ckpt saved before the
@@ -177,7 +193,8 @@ for i in "${!STEMS[@]}"; do
   if [ -n "$cached" ]; then log "  $label ($n): $cached% (cached)"; [ "$cached" = "0.0" ] && stopped=1; continue; fi
   # mqmtar at >=16384: batch 1 to bound KV/prefill memory. Stieltjes at >=2048 too: eager for its
   # O(N^2) fp32 solver; triton because batch 1 means no left padding, so prefill takes the kernel.
-  EXTRA=(); if [ "$n" -ge 16384 ] || { [[ $method == *stieltjes* ]] && [ "$n" -ge 2048 ]; }; then EXTRA=(data.batch_config.test.size=1); fi
+  # Softmax in FP32_MODE at >=2048: batch 1 takes our unpadded chunked eager prefill (<11 GB at 64k).
+  EXTRA=(); if [ "$n" -ge 16384 ] || { [[ $method == *stieltjes* ]] && [ "$n" -ge 2048 ]; } || { [ "$FP32_MODE" = 1 ] && [[ $method == softmax* ]] && [ "$n" -ge 2048 ]; }; then EXTRA=(data.batch_config.test.size=1); fi
   python3 src/eval.py "experiment=entmax/$task" logger=csv task_name="t1e_${task}_${method}_s${seed}_lr${lr}_${stem}${CKPT_OVERRIDE:+_$CKPT_OVERRIDE}" \
     +seed=$seed data.data_provider.path="$DATA" "++data.data_provider.file_subset.test=[$stem]" \
     "${EXTRA[@]}" "${OV[@]}" ckpt_path="'$BEST'" > "$RUN/eval_${stem}${CKPT_OVERRIDE:+_$CKPT_OVERRIDE}.log" 2>&1
