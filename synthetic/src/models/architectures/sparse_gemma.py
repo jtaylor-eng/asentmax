@@ -181,10 +181,8 @@ class SparseGemma2Attention(Gemma2Attention):
                 alibi_bias = (positions * self.alibi_slopes.unsqueeze(-1))  # (num_heads, max_seq_len)
                 alibi_bias = alibi_bias.reshape(1, config.num_attention_heads, 1, -1)
                 self.register_buffer("alibi_bias", alibi_bias, persistent=False)
-            elif self.attn_type == "stieltjes":
-                pass  # bias window built on the fly in forward (make_bias_window)
             else:
-                self.register_buffer("alibi_bias", make_bias_tensor(self.alibi_slopes, max_seq_len), persistent=False)
+                pass  # bias window built on the fly in forward (make_bias_window) to avoid O(max_seq_len^2) RAM
 
 
         if self.attn_scale_type:
@@ -403,6 +401,26 @@ class SparseGemma2Attention(Gemma2Attention):
             elif (self.attn_type == "stieltjes" and self.stieltjes_impl == "triton"
                   and self._stieltjes_triton_applicable(query_states, key_states, attention_mask)):
                 attn_output = self._stieltjes_triton_forward(query_states, key_states, value_states)
+            elif (not self.training and q_len > 2048 and self.attn_type == "regular" and self.entmax_alpha == 1.0
+                  and (attention_mask is None or (attention_mask.dim() == 2 and bool(attention_mask.all())))):
+                # Memory-safe chunked eager softmax for long-context eval without FlashAttention-2 (e.g. V100 SM70)
+                q_scaled = query_states * self.qk_scale
+                k_t = key_states.transpose(2, 3)
+                chunk = 512
+                out_chunks = []
+                k_pos = torch.arange(k_len, device=query_states.device)
+                slopes = self.alibi_slopes.to(device=query_states.device, dtype=torch.float32).view(1, -1, 1, 1) if self.apply_nape else None
+                for q0 in range(0, q_len, chunk):
+                    q1 = min(q0 + chunk, q_len)
+                    scores = torch.matmul(q_scaled[:, :, q0:q1, :], k_t).to(torch.float32)
+                    q_pos = torch.arange(k_len - q_len + q0, k_len - q_len + q1, device=query_states.device)
+                    if slopes is not None:
+                        diff = (k_pos[None, :] - q_pos[:, None]).clamp(max=0).to(torch.float32)
+                        scores = scores + slopes * diff.view(1, 1, q1 - q0, k_len)
+                    scores = scores.masked_fill(k_pos[None, :] > q_pos[:, None], float("-inf"))
+                    probs = self.attn_func(scores).to(query_states.dtype)
+                    out_chunks.append(torch.matmul(probs, value_states))
+                attn_output = torch.cat(out_chunks, dim=2)
             else:
                 # Eager attention: used when use_fast_attn=False, or as a fallback when
                 # use_fast_attn=True and entmax_alpha > 1 but q_len != k_len (i.e. during generation)
@@ -410,11 +428,8 @@ class SparseGemma2Attention(Gemma2Attention):
                 attn_weights = torch.matmul(query_states, key_states.transpose(2, 3))
 
                 if self.apply_nape:
-                    if self.attn_type == "stieltjes":
-                        attn_weights = attn_weights + make_bias_window(
-                            self.alibi_slopes, q_len, k_len, attn_weights.device, attn_weights.dtype)
-                    else:
-                        attn_weights = attn_weights + self.alibi_bias[..., -q_len:, -k_len:]
+                    attn_weights = attn_weights + make_bias_window(
+                        self.alibi_slopes, q_len, k_len, attn_weights.device, attn_weights.dtype)
 
                 if attention_mask is not None:
                     # When use_fast_attn=True, the model-level _update_causal_mask returns a raw 2D mask
@@ -577,6 +592,10 @@ class SparseGemma2Model(Gemma2Model):
         # as it doesn't cause dynamic control issues.
         use_fast_attn = hasattr(self.config, "use_fast_attn") and self.config.use_fast_attn
         if self.config._attn_implementation == "flash_attention_2" or use_fast_attn:
+            return attention_mask
+        # Avoid allocating O(N^2) 4D causal mask during long unpadded prefill (e.g. N=65536 in fp32 on 32GB V100)
+        if (not self.training and input_tensor.shape[1] > 2048
+                and (attention_mask is None or (attention_mask.dim() == 2 and bool(attention_mask.all())))):
             return attention_mask
 
         dtype, device = input_tensor.dtype, input_tensor.device

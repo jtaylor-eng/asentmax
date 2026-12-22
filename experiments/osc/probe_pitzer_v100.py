@@ -113,18 +113,55 @@ def bench_train(task: str, data_rel: str, full_steps: int, precision: str, torch
     print(f"BENCH PASS {task:<7s} {precision:<8s} {label:<20s} steady={its:6.2f} it/s  proj({full_steps})={proj_h:5.2f} h", flush=True)
 
 
+def eval_64k_check():
+    """Verify N=65536 fp32 prefill + 1 decode step fits in V100 32GB VRAM for all 3 families."""
+    for kind, extra in [
+        ("softmax_eager", dict(entmax_alpha=1.0, attn_implementation="eager", use_fast_attn=False, attn_scale_type=None)),
+        ("asentmax_adasplash", dict(entmax_alpha=1.5, attn_implementation="eager", use_fast_attn=True,
+                                    attn_scale_type="adapt-softplus-tanh", attn_scale_proj_bias=True, attn_scale_zero_init=0.05)),
+        ("wstieltjes_triton", dict(entmax_alpha=1.0, attn_type="stieltjes", stieltjes_q=3.0, stieltjes_window=2.0,
+                                   stieltjes_num_iter=30, stieltjes_impl="triton", attn_implementation="eager",
+                                   use_fast_attn=False, attn_scale_type=None)),
+    ]:
+        try:
+            cfg = AutoConfig.from_pretrained(str(CFG_DIR))
+            cfg.update(dict(
+                vocab_size=264, hidden_size=512, intermediate_size=1024, num_hidden_layers=4,
+                num_attention_heads=16, num_key_value_heads=16, head_dim=32,
+                max_position_embeddings=131072, sliding_window=131072,
+                attn_logit_softcapping=None, final_logit_softcapping=None,
+                tie_word_embeddings=False, attention_dropout=0.0,
+                apply_rotary=False, apply_nape=True, qk_norm=True, **extra
+            ))
+            m = SparseGemma2ForCausalLM(cfg).to(device="cuda", dtype=torch.float32).eval()
+            torch.cuda.reset_peak_memory_stats()
+            t0 = time.perf_counter()
+            ids = torch.randint(0, 264, (1, 65536), device="cuda")
+            mask = torch.ones_like(ids)
+            with torch.no_grad():
+                out = m(ids, attention_mask=mask, use_cache=True)
+                _ = m(ids[:, -1:], past_key_values=out.past_key_values, use_cache=True)
+            torch.cuda.synchronize()
+            peak_gb = torch.cuda.max_memory_allocated() / 1e9
+            print(f"EVAL64K PASS {kind:<22s} time={time.perf_counter()-t0:5.2f}s peak={peak_gb:5.2f} GB", flush=True)
+            del m, ids, mask, out
+            gc.collect()
+            torch.cuda.empty_cache()
+        except Exception as e:
+            msg = (str(e).splitlines() or [repr(e)])[0]
+            print(f"EVAL64K FAIL {kind:<22s} {type(e).__name__}: {msg}", flush=True)
+
+
 if __name__ == "__main__":
-    unit_check()
+    eval_64k_check()
     common_nape = ["++model.net.apply_rotary=False", "++model.net.apply_nape=True", "++model.net.qk_norm=True"]
     rows = [
         ("softmax_eager", ["model.net.entmax_alpha=1.0", "++model.net.attn_implementation=eager", "++model.net.use_fast_attn=False", "++model.net.attn_scale_type=null"] + common_nape),
         ("asentmax_fast", ["model.net.entmax_alpha=1.5", "++model.net.attn_implementation=eager", "++model.net.use_fast_attn=True", "++model.net.attn_scale_type=adapt-softplus-tanh", "++model.net.attn_scale_proj_bias=True"] + common_nape),
-        ("asentmax_eager", ["model.net.entmax_alpha=1.5", "++model.net.attn_implementation=eager", "++model.net.use_fast_attn=False", "++model.net.attn_scale_type=adapt-softplus-tanh", "++model.net.attn_scale_proj_bias=True"] + common_nape),
         ("wstieltjes_q3d2", ["model.net.entmax_alpha=1.0", "++model.net.attn_type=stieltjes", "++model.net.stieltjes_q=3.0", "++model.net.stieltjes_window=2.0", "++model.net.stieltjes_num_iter=30", "++model.net.stieltjes_impl=triton", "++model.net.attn_implementation=eager", "++model.net.use_fast_attn=False", "++model.net.attn_scale_type=null"] + common_nape),
+        ("aswstieltjes_q3d2", ["model.net.entmax_alpha=1.0", "++model.net.attn_type=stieltjes", "++model.net.stieltjes_q=3.0", "++model.net.stieltjes_window=2.0", "++model.net.stieltjes_num_iter=30", "++model.net.stieltjes_impl=triton", "++model.net.attn_implementation=eager", "++model.net.use_fast_attn=False", "++model.net.attn_scale_type=adapt-softplus-tanh", "++model.net.attn_scale_proj_bias=True", "++model.net.attn_scale_zero_init=0.05"] + common_nape),
     ]
-    for precision, td in [("bf16-true", "bfloat16"), ("16-mixed", "float32"), ("32-true", "float32")]:
-        for label, ov in rows:
-            bench_train("sort", "sort/40M-tr_32-64_vt_64-4096_vocab_32", 312500, precision, td, label, ov)
-    for precision, td in [("16-mixed", "float32"), ("32-true", "float32")]:
-        for label, ov in rows:
-            bench_train("mqmtar", "mqmtar/50M_abc-256_vocab-10K_kv-len-2_num_kv-80_num_q-4", 390625, precision, td, label, ov)
+    for label, ov in rows:
+        bench_train("sort", "sort/40M-tr_32-64_vt_64-4096_vocab_32", 312500, "32-true", "float32", label, ov)
+    for label, ov in rows:
+        bench_train("mqmtar", "mqmtar/50M_abc-256_vocab-10K_kv-len-2_num_kv-80_num_q-4", 390625, "32-true", "float32", label, ov)
